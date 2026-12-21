@@ -1,5 +1,17 @@
 {
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Write|Edit|MultiEdit|Bash|mcp__.*(slack|gmail|email|github|notion|linear|jira|google_drive|google_docs|chatgpt_space|outlook|teams|social).*(send|post|draft|create|update|edit|reply|add|manage|publish|append|insert|write|replace).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/tells/outbound.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "matcher": "",

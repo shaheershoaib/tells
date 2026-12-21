@@ -4,13 +4,13 @@
     "name": "Shaheer Shoaib"
   },
   "metadata": {
-    "description": "tells, a Claude Code plugin by Shaheer Shoaib: measures how often your agent's replies read as AI-written, per week and per model, from your own transcripts, then keeps those phrases out."
+    "description": "Local writing checks and transcript reporting for Claude Code."
   },
   "plugins": [
     {
       "name": "tells",
       "source": "./",
-      "description": "Measures your AI-tell rate per week and per model from saved transcripts, then keeps the tells out of new replies."
+      "description": "Spot stock phrases in replies and documents, check outgoing drafts before publication and measure how often they recur."
     }
   ]
 }

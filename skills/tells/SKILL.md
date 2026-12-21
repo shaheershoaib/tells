@@ -1,58 +1,34 @@
 ---
 name: tells
-description: Use when writing or revising text a person will read (a chat reply, a Slack or email draft, a PR description, docs), when asked to make text sound less AI-written or to check a draft for AI tells, and when asked how often replies carry them or which model writes them most. Lists the phrases and habits that mark text as AI-written (em dashes, teaser setups, "load-bearing", praising the question, "not X, it's Y" reframes), what to write instead, and a stdlib scanner that checks a draft or reports the tell rate over time.
+description: Use when drafting, reviewing or publishing text people will read, including chat, email, Slack, PRs and docs. Spot stock phrases and unsupported claims, scan a draft or report recurring patterns in Claude Code replies.
 ---
 
 # tells
 
-A tell is a phrase or habit that marks text as AI-written before the reader has weighed what
-it says. The list below comes from the crowd-sourced catalogue at https://claudeisms.org plus
-the habits it groups under. Avoid the PATTERN, not only the exact phrase: a reworded version
-of the same move is the same tell.
+Write the answer or the draft the reader needs. Keep the author's voice, dates, amounts, commitments and uncertainty intact. If someone asks for an exact quote, preserve it.
 
-## Rules
+## Review the draft
 
-1. **Teaser setups** that announce a point instead of making it: "Here's where it gets
-   interesting", "Here's the part nobody tells you". State the point.
-2. **The halves construction**: "half right, and the wrong half is the interesting half".
-   Say which part is right and which is wrong.
-3. **"Not X, it's Y" reframes** used for effect ("not a spec, it's a sediment layer"). Only
-   correct a real misunderstanding, in plain words.
-4. **Decorative engineering metaphors**: "load-bearing", "the fold", "the fulcrum", "sediment
-   layer". Name the actual thing: the fact the conclusion depends on, the test that fails.
-5. **Praising the question or the person**: "Great question", "You're right to ask". Answer.
-6. **Narrating your own rigor**: "Rather than guess, I'm verifying...". Do the check and
-   report what it showed.
-7. **Intensifiers** on ordinary findings: "genuinely", "crucially", "a real regression".
-   Severity comes from facts: what breaks, for whom, since when.
-8. **Aphorism chains**: stacked metaphors or semicolon triads ("the X is the prize; the Y is
-   the gate"). One literal sentence per idea.
-9. **Em and en dashes.** Use commas, colons, parentheses or a new sentence. Hyphens in
-   compound words are fine.
-10. **Generic filler**: "delve", "it's worth noting", "I hope this helps", "happy to help".
+1. Start with the decision, observation or request. Cut praise for the question, teasers, announcements about the draft and descriptions of how carefully you checked.
+2. Give the reader evidence. Replace blanket reassurance or a claim that everything works with the test, result and remaining limit. If the status is unknown, say so.
+3. Keep real distinctions, units and corrections. Drop staged oppositions, half-right setups, decorative engineering metaphors, hype and intensifiers when they add no information.
+4. Read adjacent sentences together. Cut repeated conclusions, slogan rhythms and generic offers. Ask a question when the answer changes the decision.
+5. Use ordinary punctuation. Keep technical terms, code, quoted language and numeric ranges intact.
 
-Quoting someone else's words is exempt. Before sending, reread once for these; a sentence that
-only sets up the next sentence gets cut.
+For example, replace `Great catch! Everything has been fully resolved.` with `I retried the export. All 73 rows appeared in the CSV.` only when the retry and count are known. Otherwise report what remains unchecked.
 
-## Check a draft
+## Check text
 
-Run the scanner on the text, then rewrite each hit it names:
+From this skill's directory, run `python3 tells.py scan < draft.txt`. The command prints excerpts and exits 1 for any finding. Review suggestions marked `[review]` in context. The scanner skips common quotes, blockquotes, inline code and fenced code. It cannot verify a claim or identify an author.
 
-```bash
-python3 <this skill's directory>/tells.py scan < draft.txt
-```
+With hooks installed, clear stock phrases can stop a supported outgoing draft before publication. Revise the prose, preserve its meaning and retry only an already authorized action. Document checks and ordinary chat are advisory. If a hook cannot inspect the text, read the draft yourself.
 
-It exits 1 when it finds a tell, so it also works as a CI or pre-commit check on docs. It skips
-text in code fences, inline backticks, double quotes and > blockquotes. It matches literal
-tells only; rules 1, 7 and 8 also need a read-through, because no regex catches them reliably.
+## Measure and configure
 
-## Measure
+Run `python3 tells.py report --days 60` to count Claude Code final replies with matches by week and model. Compare periods with the same pattern settings.
 
-In Claude Code, `python3 <this skill's directory>/tells.py report --days 60` prints the share of
-your replies that carried at least one tell, per week and per model, and which tells. Run it
-before and after a change (a new model, a new rule) to see whether the change worked.
+- `TELLS_OFF="dash,intensifier"` disables listed IDs from [patterns.json](patterns.json).
+- `TELLS_BLOCK=1` requests at most one chat rewrite for clear matches.
+- `TELLS_OUTBOUND=warn` changes pre-publication denials to reminders.
 
-## Settings
-
-- `TELLS_OFF="dash,intensifier"`: turn pattern ids off (ids are in `patterns.json`).
-- `TELLS_BLOCK=1`: the Claude Code Stop hook sends a reply back once for a rewrite.
+The original examples came from [claudeisms.org](https://claudeisms.org).

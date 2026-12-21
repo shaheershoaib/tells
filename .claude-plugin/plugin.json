@@ -1,7 +1,7 @@
 {
   "name": "tells",
-  "version": "0.1.0",
-  "description": "Measures how often your replies carried an AI tell (em dashes, teaser setups, \"load-bearing\", praising the question), per week and per model, from the transcripts Claude Code already saved. Then keeps those phrases out: a one-line rule at session start, a note to the agent after any reply that slips, and an opt-in rewrite at the end of a turn.",
+  "version": "0.2.0",
+  "description": "Checks drafts before publication, gives brief writing reminders in chat and measures recurring phrases in Claude Code transcript history. Runs locally with Python.",
   "author": {
     "name": "Shaheer Shoaib"
   },
