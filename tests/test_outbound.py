@@ -53,6 +53,17 @@ class PreTool(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.check(tool, data)
 
+    def test_gmail_replies_preserve_the_thread_subject(self):
+        for action in ("send_email", "create_draft", "update_draft"):
+            tool = "mcp__codex_apps__gmail_" + action
+            message = {"subject": "Invoice \u2014 December", "payload": {"body": {"content": "Total corrected."}}}
+            self.check(tool, message)
+            message.update(reply_message_id="parent")
+            self.check(tool, message, None)
+            self.check(tool, {"parameters": message}, None)
+            message["payload"]["body"]["content"] = BAD
+            self.check(tool, {"parameters": message})
+
     def test_inline_formatting_keeps_the_sentence_together(self):
         def rich(*parts):
             return {"rich_text": [{"text": {"content": x}} for x in parts]}

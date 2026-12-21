@@ -64,6 +64,9 @@ def prose(value):
                 or (value.get("annotations") or {}).get("code")):
             return
         for key, child in value.items():
+            if key == "subject" and value.get("reply_message_id"):
+                # Gmail requires the parent's subject to keep the reply in its thread.
+                continue
             if key == "body" and (value.get("mime_type") or "").lower().startswith("text/html"):
                 for html in prose(child):
                     yield mail_text(html) if html is not None and len(html) <= LIMIT else None
