@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """tells: catch the phrases that make an AI reply read as AI-written.
 
-  tells.py scan              text on stdin -> the tells found; exit 1 if any (any harness, CI, a draft)
+  tells.py scan              text on stdin -> findings; exit 1 for any legacy or style match
   tells.py rule              Claude Code SessionStart hook: the one-line rule, once per session
                              (and again after a compaction or resume)
-  tells.py remind            Claude Code UserPromptSubmit hook: when the previous reply carried a
-                             tell, names it next to the new prompt; silent otherwise, so a clean
-                             session gets no extra prompt text
+  tells.py remind            UserPromptSubmit hook: prompt a silent edit on every turn and
+                             name any tells in the previous reply
   tells.py check             Claude Code Stop hook: sends a reply back once for a rewrite; high-confidence
                              matches only, active with TELLS_BLOCK=1
   tells.py report [--days N] [--root DIR]
                              share of replies carrying a tell, per week, from Claude Code transcripts
 
-Patterns live in patterns.json beside this file. TELLS_OFF="dash,intensifier" turns ids off.
+Patterns live in patterns.json. Sentence checks below qualify the four optional suggestions.
+TELLS_OFF="dash,intensifier" turns ids off.
 Text inside code fences, inline backticks, double quotes and > blockquotes is skipped, so a
 reply can discuss a phrase without using it. Stdlib only. The hook modes fail open: an error
 here never breaks a session.
@@ -25,12 +25,16 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+EDITOR = ("Tells: Before replying or sending, silently cut only filler. Preserve exact claims, scope, "
+          "uncertainty, facts, intent, tone, commitments, thanks, useful offers, explanations, "
+          "technical terms, code and quotes. If unsure, keep it.")
 
 
 def load_patterns():
     off = {s.strip() for s in os.environ.get("TELLS_OFF", "").split(",") if s.strip()}
     with open(os.path.join(HERE, "patterns.json"), encoding="utf-8") as f:
-        return [dict(p, rx=re.compile(p["regex"], re.IGNORECASE)) for p in json.load(f) if p["id"] not in off]
+        return [dict(p, rx=re.compile(p["regex"], re.IGNORECASE)) for p in json.load(f)
+                if p["id"] not in off and p.get("family") not in off]
 
 
 def strip_quoted(text):
@@ -44,15 +48,98 @@ def strip_quoted(text):
     return re.sub(r"[ \t]+", " ", text)
 
 
+def words(expression):
+    return re.compile(r"\b(?:" + expression + r")\b", re.I).search
+
+
+PRAISE = words(r"(?:absolutely|precisely|exactly|totally|completely|entirely|quite|really) (?:the )?(?:right|"
+               r"correct|spot[- ]on)|spot[- ]on|nailed (?:it|this)|hit the nail|(?:insightful|astute|brilliant|"
+               r"perceptive|thoughtful|excellent|sharp|fantastic|smart|great|wonderful|important|"
+               r"perfect) (?:[a-z-]+ ){0,1}(?:point|question|observation|insight|catch|instinct|feedback)")
+QUESTION = words(r"question|point|observation|insight|issue|instinct|catch|feedback|ask|asking|spot[- ]on|right|"
+                 r"correct|nailed it")
+FLOURISH = words(r"absolutely|totally|exactly|precisely|completely|couldn't agree|spot[- ]on|nailed it|brilliant|"
+                 r"insightful|fantastic|thoughtful|astute|perceptive|hit the nail")
+EXPLAIN = words(r"your|you|question|answer|this|it|that|what|how|why|about|step by step|detail")
+SUBSTANTIVE = words(r"because|thanks|thank|for catching|which|due to|about the|on the|was|were|not")
+ABSTRACTION = words(r"synerg(?:ies|y)|alignment|efficiencies|value|innovation|outcomes?|impact|learnings|excellence|"
+                    r"growth|engagement|agility|momentum|capabilities|potential|productivity|transformation|"
+                    r"ecosystem|paradigm|stakeholders?|value creation|deliverables|insights|collaboration|"
+                    r"initiatives?|opportunities|efficiency|scalability|success")
+MODIFIER = words(r"holistic|strategic|strategically|cross-functional|actionable|robust|dynamic|impactful|"
+                 r"meaningful|effortless|next[- ]generation|next[- ]level|frictionless|end-to-end|scalable|"
+                 r"customer-centric|innovative|future[- ]proof|data-driven|forward[- ]thinking|value[- ]added|"
+                 r"high[- ]impact|proactive(?:ly)?|tangible|sustainable|results[- ]driven|transformational")
+OPT_IN = words(r"if (?:that|this|it|you|you'd|you'll|needed|useful|helpful|desired|interested)|(?:would|"
+               r"could) (?:be )?(?:helpful|useful|help)|say the word|let me know|if so|no (?:pressure|"
+               r"obligation)")
+MORE = words(r"another|more|extra|alternative|additional|further|also|else|expand|shorter|longer|variants?|"
+             r"versions?|phrasings?|elaborate|rewrite|tailor|walk you through|go deeper|break (?:it|"
+             r"this) down|put together|turn (?:this|it|that) into|checklist|template|examples?|explanation|"
+             r"summar[yi](?:ze|se)?")
+COMMITMENT = words(r"(?:by|before|after|on|until|at) (?:\d{1,2}(?:[ap]m)?|noon|midnight|the meeting|the deadline|your|our|[a-z]+day)|"
+                   r"tomorrow|tonight|today|next week|booking|approve|permission|authorization|deadline|invoice|"
+                   r"purchase|refund|fee|payment|meeting|appointment|delivery|pick[- ]?up|until|because|instead of|"
+                   r"otherwise|provided|as long as")
+
+
+def suggestion(pattern, sentence):
+    if (len(sentence) > 215 or re.search(r"\b\d|[@$%]|https?://", sentence)
+            or not pattern["rx"].search(sentence)):
+        return False
+    kind = pattern["id"]
+    if kind == "praise":
+        return (len(sentence.split()) <= 18 and PRAISE(sentence) and QUESTION(sentence)
+                and FLOURISH(sentence) and not SUBSTANTIVE(sentence))
+    if COMMITMENT(sentence):
+        return False
+    if kind == "announcement":
+        return EXPLAIN(sentence)
+    if kind == "closing":
+        return MORE(sentence) and (OPT_IN(sentence) or sentence.endswith("?"))
+    if kind == "corporate":
+        return (not sentence.endswith("?") and len(sentence.split()) >= 6
+                and ABSTRACTION(sentence) and MODIFIER(sentence))
+
+
+def suggestions(prose, patterns, found):
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", prose) if s.strip()]
+    for p in patterns:
+        if p["id"] == "corporate":
+            scope = sentences
+        elif len(sentences) < 2:
+            continue
+        else:
+            scope = sentences[-1:] if p["id"] == "closing" else sentences[:1]
+        # An existing match in the same sentence takes precedence over its expansion.
+        hits = [s for s in scope if suggestion(p, s)
+                and not any(old["id"] in (p["family"], "filler") and old["rx"].search(s)
+                            for old, _, _ in found)]
+        if hits:
+            yield p, len(hits), hits[0]
+
+
 def find(text, patterns):
     """[(pattern, count, snippet)] for each pattern present in the unquoted prose."""
-    prose, found = strip_quoted(text), []
+    return find_prose(strip_quoted(text), patterns)
+
+
+def find_prose(prose, patterns):
+    found, optional = [], []
     for p in patterns:
+        if p.get("suggestion_only"):
+            optional.append(p)
+            continue
         hits = p["rx"].finditer(prose)
+        if p["id"] == "offer":
+            hits = (m for m in hits
+                    if not COMMITMENT(re.split(r"[.!?\n]", prose[m.start():m.start() + 215], maxsplit=1)[0]))
         first = next(hits, None)
         if first:
             s, e = max(0, first.start() - 30), min(len(prose), first.end() + 30)
             found.append((p, 1 + sum(1 for _ in hits), " ".join(prose[s:e].split())))
+    if optional and len(prose) <= 128 * 1024:
+        found.extend(suggestions(prose, optional, found))
     return found
 
 
@@ -118,8 +205,9 @@ def last_reply(transcript_path):
 def cmd_scan():
     found = find(sys.stdin.read(), load_patterns())
     for p, n, snip in found:
-        print('%s%s (x%d): "...%s..."' % ("[review] " if p.get("advisory") else "", p["name"], n, snip))
-    sys.exit(1 if found else 0)
+        label = "[style] " if p.get("style") else "[review] " if p.get("advisory") else ""
+        print('%s%s (x%d): "...%s..."' % (label, p["name"], n, snip))
+    sys.exit(1 if any(not p.get("suggestion_only") for p, _, _ in found) else 0)
 
 
 def context(event, msg):
@@ -131,25 +219,30 @@ def cmd_rule():
         patterns = load_patterns()
     except Exception:
         sys.exit(0)
-    if patterns:
-        avoid = ", ".join(p["brief"] for p in patterns if not p.get("advisory"))
-        review = ", ".join(p["brief"] for p in patterns if p.get("advisory"))
-        context("SessionStart", "Tells: Lead with the answer or draft. Give evidence."
-                + (f" In prose avoid {avoid}." if avoid else "")
-                + (f" Review {review} in context." if review else "")
-                + " Keep quotes, code and factual distinctions intact.")
+    avoid = ", ".join(p["brief"] for p in patterns if not p.get("advisory"))
+    # The parent categories already cover their contextual suggestions.
+    review = ", ".join(p["brief"] for p in patterns if p.get("advisory") and not p.get("family"))
+    context("SessionStart", EDITOR + " Lead with the answer. Cite evidence. Name concrete actions when known."
+            + (f" In prose avoid {avoid}." if avoid else "")
+            + (f" Review {review}." if review else ""))
 
 
 def cmd_remind():
     try:
         payload = json.load(sys.stdin)
-        found = find(last_reply(payload.get("transcript_path")), load_patterns())
+        path = payload.get("transcript_path")
+    except (ValueError, AttributeError):
+        return
+    try:
+        found = find(last_reply(path), load_patterns())
     except Exception:
-        sys.exit(0)
+        # A bad transcript must not suppress the instruction for the current turn.
+        found = []
+    msg = EDITOR
     if found:
-        context("UserPromptSubmit", "Tells: your previous reply used %s. Check for these before sending."
-                % ", ".join("%s x%d%s" % (p["name"], n, " (review)" if p.get("advisory") else "")
-                            for p, n, _ in found))
+        msg += " Check where your previous reply used %s." % ", ".join(
+            "%s x%d%s" % (p["name"], n, " (review)" if p.get("advisory") else "") for p, n, _ in found)
+    context("UserPromptSubmit", msg)
 
 
 def cmd_check():
@@ -209,20 +302,23 @@ def cmd_report(args):
             continue
         year, week, _ = when.isocalendar()
         found = find(text, patterns)
-        for row in (weeks.setdefault("%d-W%02d" % (year, week), [0, 0]), models.setdefault(model, [0, 0])):
+        for row in (weeks.setdefault("%d-W%02d" % (year, week), [0, 0, 0]), models.setdefault(model, [0, 0, 0])):
             row[0] += 1
-            row[1] += bool(found)
+            row[1] += any(not p.get("style") for p, _, _ in found)
+            row[2] += any(p.get("style") for p, _, _ in found)
         for p, n, _ in found:
-            totals[p["name"]] = totals.get(p["name"], 0) + 1
+            if not p.get("style"):
+                totals[p["name"]] = totals.get(p["name"], 0) + 1
     if not weeks:
         print("No Claude Code replies found under %s in the last %d days." % (root, days))
         return
     for title, rows, order in (("week", weeks, sorted(weeks)),
                                ("model", models, sorted(models, key=lambda m: -models[m][0]))):
-        print("%-28s %7s  %s" % (title, "replies", "with a tell"))
+        print("%-28s %7s  %12s  %12s" % (title, "replies", "with a tell", "style"))
         for key in order:
-            n, bad = rows[key]
-            print("%-28s %7d  %5d (%d%%)" % (key, n, bad, round(100.0 * bad / n)))
+            n, bad, style = rows[key]
+            print("%-28s %7d  %5d (%d%%)  %5d (%d%%)" %
+                  (key, n, bad, round(100.0 * bad / n), style, round(100.0 * style / n)))
         print()
     print("replies carrying each tell:")
     for name, n in sorted(totals.items(), key=lambda kv: -kv[1]):

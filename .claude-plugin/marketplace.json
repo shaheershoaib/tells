@@ -4,13 +4,13 @@
     "name": "Shaheer Shoaib"
   },
   "metadata": {
-    "description": "Local writing checks and transcript reporting for Claude Code."
+    "description": "Local writing guidance, draft checks and Claude Code transcript reports."
   },
   "plugins": [
     {
       "name": "tells",
       "source": "./",
-      "description": "Spot stock phrases in replies and documents, check outgoing drafts before publication and measure how often they recur."
+      "description": "Review wording on each turn, check outgoing drafts for stock phrases and count prose and punctuation separately."
     }
   ]
 }

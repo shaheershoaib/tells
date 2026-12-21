@@ -1,6 +1,13 @@
 import json, os, subprocess, sys, tempfile, unittest
 
 TELLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "tells", "tells.py")
+EDITOR = "Tells: Before replying or sending,"
+SUGGESTIONS = [
+    ("praise", "grading", "opening praise", "You made a brilliantly insightful point. The address changed."),
+    ("announcement", "framing", "answer announcement", "Let me explain why this happened. The address changed."),
+    ("corporate", "promotion", "corporate abstractions", "We empower strategic collaboration to drive growth."),
+    ("closing", "offer", "trailing generic offer", "The address changed. Want another version?"),
+]
 
 
 def run(mode, stdin, *args, **env):
@@ -27,6 +34,54 @@ def reply(text, ts="2026-10-05T10:01:00Z", model="model-a"):
 
 
 class Scan(unittest.TestCase):
+    def test_suggestions_are_optional_and_never_fail_a_scan_or_stop(self):
+        for rule, family, name, text in SUGGESTIONS:
+            with self.subTest(rule=rule):
+                code, out, err = run("scan", text)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("[review] " + name + " (x1)", out)
+                self.assertEqual(run("check", json.dumps({"last_assistant_message": text}),
+                                     TELLS_BLOCK="1"), (0, "", ""))
+                for disabled in (rule, family):
+                    self.assertEqual(run("scan", text, TELLS_OFF=disabled), (0, "", ""))
+                self.assertEqual(run("scan", '"' + text + '"'), (0, "", ""))
+
+    def test_strongest_hit_wins(self):
+        for text in ("You're absolutely right. It failed.", "Let's unpack this. It failed.",
+                     "The address changed. Let me know if you'd like another version."):
+            code, out, _ = run("scan", text)
+            self.assertEqual((code, len(out.splitlines())), (1, 1), out)
+        text = "Great question! Want another version?"
+        code, out, _ = run("scan", text)
+        self.assertEqual(code, 1)
+        self.assertIn("praising the question", out)
+        self.assertIn("[review] trailing generic offer", out)
+        self.assertEqual(run("check", json.dumps({"last_assistant_message": text}), TELLS_BLOCK="1")[0], 2)
+
+    def test_dash_is_style(self):
+        code, out, err = run("scan", "A \u2014 B")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("[style] em/en dash", out)
+
+    def test_context_boundaries(self):
+        for text in ("A seamless loop requires matching audio frames.",
+                     "The seamless steel pipe has a 4 mm wall.",
+                     "The images tile seamlessly along the vertical axis.",
+                     "If you'd like, I can pick up the chairs on my way home.",
+                     "If you want, I can send the invoice today.",
+                     "If you want, I can bring the projector at 3 pm.",
+                     "The new address is correct. Let me explain why this happened.",
+                     "You made an insightful point about the report. I corrected it.",
+                     "The team delivered a strategic plan. We enable collaboration.",
+                     "Want another version? The form is online.",
+                     "A. Want another version by noon?",
+                     "Let me explain why this happened. " + "a" * 131072):
+            self.assertEqual(run("scan", text), (0, "", ""), text[:80])
+        for text in ("A seamless integration.", "A seamless user experience.", "We integrate seamlessly.",
+                     "Our service seamlessly connects your teams.",
+                     "The portal enables customers to seamlessly update their profile."):
+            self.assertEqual(run("scan", text)[0], 1)
+
     def test_code_and_quotes_do_not_hide_later_prose(self):
         for prefix in ("```a code span```\n", "\u201cquoted text\u201d\n"):
             code, out, _ = run("scan", prefix + "Great question!")
@@ -142,14 +197,17 @@ class Rule(unittest.TestCase):
         self.assertIn("Review", msg)
 
     def test_guidance_is_compact(self):
-        msg = json.loads(run("rule", "{}")[1])["hookSpecificOutput"]["additionalContext"]
-        self.assertLess(len(msg), 640)
+        for source in ("startup", "compact", "resume"):
+            msg = json.loads(run("rule", json.dumps({"source": source}))[1])["hookSpecificOutput"]["additionalContext"]
+            self.assertLess(len(msg), 640)
+            self.assertTrue(msg.startswith(EDITOR))
+            self.assertIn("Review figurative load-bearing", msg)
 
     def test_session_start_gets_the_rule_without_disabled_ids(self):
         out = json.loads(run("rule", "{}", TELLS_OFF="intensifier")[1])["hookSpecificOutput"]
         self.assertEqual(out["hookEventName"], "SessionStart")
         self.assertIn("avoid em and en dashes", out["additionalContext"])
-        self.assertNotIn("genuinely", out["additionalContext"])
+        self.assertNotIn("intensifiers", out["additionalContext"])
 
 
 class Remind(unittest.TestCase):
@@ -187,7 +245,8 @@ class Remind(unittest.TestCase):
             path = transcript(event("final_answer", final), event("commentary", "Great question!"))
             self.addCleanup(os.unlink, path)
             code, out, _ = run("remind", json.dumps({"transcript_path": path}))
-            self.assertEqual((code, bool(out)), (0, expected))
+            self.assertEqual((code, "previous reply" in out), (0, expected))
+            self.assertIn(EDITOR, out)
 
     def test_native_codex_response_item(self):
         path = transcript({"type": "response_item", "payload": {"type": "message", "role": "assistant",
@@ -204,12 +263,31 @@ class Remind(unittest.TestCase):
         self.assertIn("your previous reply used em/en dash x1", ctx)
         self.assertIn("load-bearing x1", ctx)
 
-    def test_silent_after_a_clean_reply(self):
-        path = transcript(prompt("hi"), reply("Fixed."))
-        self.assertEqual(run("remind", json.dumps({"transcript_path": path}))[1], "")
+    def test_first_and_clean_turns(self):
+        path = transcript(prompt("hi"), reply("Fixed. PRIVATE_TEST_MARKER"))
+        self.addCleanup(os.unlink, path)
+        for payload in ({}, {"transcript_path": path}, {"transcript_path": path + ".missing"}):
+            code, out, err = run("remind", json.dumps(payload))
+            self.assertEqual((code, err), (0, ""))
+            hook = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual(hook["hookEventName"], "UserPromptSubmit")
+            msg = hook["additionalContext"]
+            self.assertTrue(msg.startswith(EDITOR))
+            self.assertLess(len(msg), 300)
+            for term in ("silently", "exact claims", "scope", "facts", "uncertainty", "technical", "offers", "tone", "code", "quotes"):
+                self.assertIn(term, msg)
+            self.assertNotIn("previous reply", msg)
+            self.assertNotIn("PRIVATE_TEST_MARKER", msg)
+
+    def test_unreadable_reply_does_not_suppress_the_editor(self):
+        path = transcript({"type": "response_item", "payload": {
+            "type": "message", "role": "assistant", "phase": "final_answer", "content": [None]}})
+        self.addCleanup(os.unlink, path)
+        self.assertEqual(run("remind", json.dumps({"transcript_path": path})), run("remind", "{}"))
 
     def test_fails_open(self):
-        self.assertEqual(run("remind", "not json")[0], 0)
+        for malformed in ("not json", "[]", "null"):
+            self.assertEqual(run("remind", malformed), (0, "", ""))
 
 
 class Check(unittest.TestCase):
@@ -242,6 +320,16 @@ class Check(unittest.TestCase):
 
 
 class Report(unittest.TestCase):
+    def test_dash_is_not_counted_as_padding(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "proj"))
+            with open(os.path.join(root, "proj", "s.jsonl"), "w") as f:
+                f.write(json.dumps(reply("Only \u2014 punctuation.")) + "\n")
+            code, out, err = run("report", "", "--root", root, "--days", "36500")
+        self.assertEqual((code, err), (0, ""))
+        self.assertRegex(out, r"model-a +1 +0 \(0%\) +1 \(100%\)")
+        self.assertIn("style", out)
+
     def test_counts_only_the_reply_the_person_read(self):
         root = tempfile.mkdtemp()
         os.makedirs(os.path.join(root, "proj"))

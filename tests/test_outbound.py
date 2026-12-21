@@ -34,7 +34,26 @@ class PreTool(unittest.TestCase):
         out = result["hookSpecificOutput"]
         self.assertEqual(out["hookEventName"], "PreToolUse")
         self.assertEqual(out.get("permissionDecision"), "deny" if expected == "deny" else None)
-        self.assertTrue(out["permissionDecisionReason" if expected == "deny" else "additionalContext"])
+        note = out["permissionDecisionReason" if expected == "deny" else "additionalContext"]
+        self.assertTrue(note.startswith("Tells: Before replying or sending,"))
+        if expected == "deny":
+            self.assertIn("Revise before sending.", note)
+        if expected == "clean":
+            self.assertNotIn("Review ", note)
+            self.assertNotIn("could not be checked", note)
+        return note
+
+    def test_clean_authored_text_gets_the_prompt_instruction(self):
+        prompt = subprocess.run([sys.executable, str(HOOK.with_name("tells.py")), "remind"],
+                                input="{}", capture_output=True, text=True, check=True)
+        instruction = json.loads(prompt.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(self.check(SLACK, {"message": "Fixed. PRIVATE_TEST_MARKER"}, "clean"), instruction)
+        self.assertEqual(self.check("Bash", {"command": "gh pr comment 5 -b 'Updated.'"}, "clean"), instruction)
+        self.assertEqual(self.check("Write", {"file_path": "README.md", "content": "Fixed."}, "clean"), instruction)
+        self.assertIn("could not be checked", self.check("mcp__codex_apps__gmail_send_draft",
+                                                         {"draft_id": BAD}, "warn"))
+        self.assertIn("Review praising the question", self.check(SLACK, {"message": BAD}))
+        self.assertIn("could not be checked", self.check(SLACK, {"message": [" " * outbound.LIMIT, BAD]}, "warn"))
 
     def test_publish(self):
         for tool, data in [
@@ -59,8 +78,8 @@ class PreTool(unittest.TestCase):
             message = {"subject": "Invoice \u2014 December", "payload": {"body": {"content": "Total corrected."}}}
             self.check(tool, message)
             message.update(reply_message_id="parent")
-            self.check(tool, message, None)
-            self.check(tool, {"parameters": message}, None)
+            self.check(tool, message, "clean")
+            self.check(tool, {"parameters": message}, "clean")
             message["payload"]["body"]["content"] = BAD
             self.check(tool, {"parameters": message})
 
@@ -69,7 +88,7 @@ class PreTool(unittest.TestCase):
             return {"rich_text": [{"text": {"content": x}} for x in parts]}
         tool = "mcp__notion__notion-create-comment"
         self.check(tool, rich("Great ", "question!"))
-        self.check(tool, rich("The ", "great question", " came up yesterday."), None)
+        self.check(tool, rich("The ", "great question", " came up yesterday."), "clean")
         self.check(tool, {"rich_text": [{"annotations": {"code": True}, "text": {"content": BAD}}]}, None)
 
     def test_authored_mail_and_page_edits(self):
@@ -77,11 +96,11 @@ class PreTool(unittest.TestCase):
             return {"payload": {"mime_type": "text/html", "body": {"content": body}}}
         tool = "mcp__codex_apps__gmail_send_email"
         self.check(tool, mail("<p>Great <b>question!</b></p>"))
-        self.check(tool, mail("<p>See the invoice.</p><blockquote>" + BAD + "</blockquote>"), None)
+        self.check(tool, mail("<p>See the invoice.</p><blockquote>" + BAD + "</blockquote>"), "clean")
         self.check(tool, mail("<code>" + BAD + "</code>"), None)
         tool = "mcp__codex_apps__chatgpt_space_edit_page"
         self.check(tool, {"operations": [{"op": "insert_markdown", "markdown": BAD}]}, "warn")
-        self.check(tool, {"operations": [{"replacements": [{"old": BAD, "new": "Fixed."}]}]}, None)
+        self.check(tool, {"operations": [{"replacements": [{"old": BAD, "new": "Fixed."}]}]}, "clean")
         self.check(tool, {"operations": [{"replacements": [{"new": BAD}]}]}, "warn")
 
     def test_guidance(self):
@@ -97,7 +116,15 @@ class PreTool(unittest.TestCase):
         with patch.dict(os.environ, TELLS_OUTBOUND="warn"):
             self.check(SLACK, {"message": BAD}, "warn")
         with patch.dict(os.environ, TELLS_OFF="grading"):
-            self.check(SLACK, {"message": BAD}, None)
+            self.check(SLACK, {"message": BAD}, "clean")
+
+    def test_suggestions_never_deny(self):
+        for text in ("You made a brilliantly insightful point. The address changed.",
+                     "Let me explain why this happened. The address changed.",
+                     "We empower strategic collaboration to drive growth.",
+                     "The address changed. Want another version?"):
+            self.assertIn("Review ", self.check(SLACK, {"message": text}, "warn"))
+        self.check(SLACK, {"message": BAD + ". Want another version?"})
 
     def test_no_draft_no_scan(self):
         with patch.object(outbound.importlib.util, "spec_from_file_location") as load:
@@ -113,13 +140,15 @@ class PreTool(unittest.TestCase):
             self.check("Bash", {"command": "gh pr checks 123"}, None)
             self.check("Bash", {"command": "cat <<'EOF' > draft.md\ngh pr create -b 'Great question!'\nEOF"}, None)
             load.assert_not_called()
-        self.check(SLACK, {"message": "Fixed.", "channel_id": BAD}, None)
+        self.check(SLACK, {"message": "Fixed.", "channel_id": BAD}, "clean")
+        for data in ("bad data", {}, {"message": ""}, {"message": "   "}, {"message": "\x60Great question!\x60"}):
+            self.check(SLACK, data, None)
         self.check(SLACK, {"message": "> " + BAD}, None)
 
     def test_raw_codex_tools(self):
         self.check("functions.exec_command", {"cmd": "gh pr create --body 'Great question!'"})
         patch = "*** Begin Patch\n*** Update File: test.md\n-Great question!\n+Fixed.\n*** End Patch"
-        self.check("apply_patch", {"input": patch}, None)
+        self.check("apply_patch", {"input": patch}, "clean")
         self.check("functions.apply_patch", patch.replace("Fixed.", BAD), "warn")
         self.check("apply_patch", {"patch": patch.replace("Fixed.", BAD).replace(".md", ".py")}, None)
 
