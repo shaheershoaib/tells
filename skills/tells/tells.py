@@ -60,7 +60,7 @@ FEEDBACK = words(r"question|point|observation|insight|instinct|catch|feedback|as
                  r"nailed (?:it|this)|(?:right|correct)(?=[.!?,]|$| (?:way|to|about)\b)")
 FLOURISH = words(r"absolutely|totally|exactly|precisely|completely|couldn't agree|spot[- ]on|nailed it|brilliant|"
                  r"insightful|fantastic|thoughtful|astute|perceptive|hit the nail")
-EXPLAIN = words(r"question|answer|what|how|why|step by step|in detail|walk you through (?:this|it|that)")
+EXPLAIN = words(r"question|what|how|why|step by step|in detail|(?:walk you through|answer) (?:this|it|that)(?=[.!?])")
 SUBSTANTIVE = words(r"because|thanks|thank|for catching|which|due to|about the|on the|was|were|not")
 ABSTRACTION = words(r"synerg(?:ies|y)|alignment|efficiencies|value|innovation|outcomes?|impact|learnings|excellence|"
                     r"growth|engagement|agility|momentum|capabilities|potential|productivity|transformation|"

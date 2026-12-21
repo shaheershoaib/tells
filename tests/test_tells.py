@@ -75,6 +75,10 @@ class Scan(unittest.TestCase):
                      "That bridge is exactly the right angle. It fits.",
                      "I'll provide your access code shortly. Watch your inbox.",
                      "You measured exactly the right distance. The boards fit.",
+                     "Your clock is exactly right. Mine is fast.",
+                     "Your estimate is absolutely correct. I paid the bill.",
+                     "I'll answer your call when I land. My flight is boarding.",
+                     "Let me answer the door. Give me a minute.",
                      "Enable dynamic alignment in the editor settings."):
             with self.subTest(text=text):
                 self.assertEqual(run("scan", text), (0, "", ""))
