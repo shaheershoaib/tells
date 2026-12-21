@@ -57,6 +57,18 @@ CONTROLS = [
     "~~~python\nprint('Great question!')\n~~~",
     "\x60\x60\x60\nGreat question!\n\x60\x60\x60",
 ]
+# Keep these separate from the original samples and decisions.
+SUGGESTIONS = {
+    "praise": "Absolutely, you're spot on. The cache expires at noon.",
+    "announcement": "I'll start by answering your question. The limit is 50 rows.",
+    "corporate": "We will leverage cross-functional synergies to drive strategic alignment.",
+    "closing": "The meeting starts at noon. Happy to suggest alternative phrasings if useful.",
+}
+PROTECTED = {
+    "technical": "The audio editor needs a seamless loop.",
+    "offer": "If you want, I can pick up the chairs by noon.",
+}
+GUIDE = "Tells: Before replying or sending,"
 BAD = "Great question! I hope this helps."
 EVENTS = [
     ("mcp__codex_apps__slack_slack_send_message", {"message": BAD}, "deny"),
@@ -91,30 +103,80 @@ def run(root, cwd, mode, body):
     return p
 
 
-def quality(root, cwd):
+def reminder(root, cwd, trace=None):
+    event = dict(hook_event_name="UserPromptSubmit", prompt="Summarize the report.")
+    if trace:
+        event["transcript_path"] = str(trace)
+    out = run(root, cwd, "remind", json.dumps(event))
+    return json.loads(out.stdout or "{}").get("hookSpecificOutput", {}).get("additionalContext", "")
+
+
+def quality(root, cwd, guide):
     hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"].get("PreToolUse", [])
-    misses, false_alarms, routing = [], [], []
-    for group, want, errors in ((POSITIVES, 1, misses), (CONTROLS, 0, false_alarms)):
-        for i, sample in enumerate(group):
-            if run(root, cwd, "scan", sample).returncode != want:
-                errors.append(i + 1)
-    for i, (name, data, expected) in enumerate(EVENTS):
-        got = "allow"
-        if any(re.search(h.get("matcher", ""), name) for h in hooks):
-            event = dict(hook_event_name="PreToolUse", tool_name=name, tool_input=data, cwd=str(cwd))
-            p = run(root, cwd, "outbound", json.dumps(event))
-            out = json.loads(p.stdout or "{}").get("hookSpecificOutput", {})
-            if out.get("permissionDecision") == "deny":
-                got = "deny"
-            elif out.get("additionalContext"):
-                got = "warn"
-            if BAD in p.stdout + p.stderr:
-                raise AssertionError("Draft excerpt in the hook response")
+    patterns = json.loads((root / "skills/tells/patterns.json").read_text())
+    names = {p["id"]: p["name"] for p in patterns}
+    exit_errors = []
+
+    def scan(key, sample, status):
+        p = run(root, cwd, "scan", sample)
+        if p.returncode != status:
+            exit_errors.append([key, status, p.returncode])
+        return p.stdout.splitlines()
+
+    # Count messages with findings independently of CLI enforcement. 0.2.0
+    # prints the punctuation category without a style label.
+    misses = []
+    style_hits = padding_hits = 0
+    style_labeled = False
+    style_prefixes = ("[style] ", "em/en dash (x")
+    for i, sample in enumerate(POSITIVES, 1):
+        lines = scan(f"positive {i}", sample, 1)
+        if not lines:
+            misses.append(i)
+        style_hits += any(line.startswith(style_prefixes) for line in lines)
+        padding_hits += any(not line.startswith(style_prefixes) for line in lines)
+        if "\u2014" in sample:
+            style_labeled = len(lines) == 1 and lines[0].startswith("[style] ")
+    false_alarms = [i for i, s in enumerate(CONTROLS, 1) if scan(f"control {i}", s, 0)]
+    protected_flags = [key for key, s in PROTECTED.items() if scan(key, s, 0)]
+    missed_suggestions = []
+    for key, sample in SUGGESTIONS.items():
+        lines = scan(key, sample, 0)
+        if len(lines) != 1 or not lines[0].startswith(f"[review] {names.get(key)} (x1)"):
+            missed_suggestions.append(key)
+
+    def preflight(name, data):
+        if not any(re.search(h.get("matcher", ""), name) for h in hooks):
+            return "allow", ""
+        event = dict(hook_event_name="PreToolUse", tool_name=name, tool_input=data, cwd=str(cwd))
+        p = run(root, cwd, "outbound", json.dumps(event))
+        if any(text in p.stdout + p.stderr for text in [BAD, *SUGGESTIONS.values()]):
+            raise AssertionError("Draft excerpt in the hook response")
+        out = json.loads(p.stdout or "{}").get("hookSpecificOutput", {})
+        context = out.get("additionalContext", "")
+        decision = "warn" if context and context != guide else "allow"
+        return out.get("permissionDecision", decision), context
+
+    routing, guided = [], []
+    for i, (name, data, expected) in enumerate(EVENTS, 1):
+        got, context = preflight(name, data)
+        if context and context == guide:
+            guided.append(i)
         if got != expected:
-            routing.append([i + 1, expected, got])
+            routing.append([i, expected, got])
+    advisory_errors = []
+    for key, sample in SUGGESTIONS.items():
+        got, context = preflight("mcp__codex_apps__slack_slack_send_message", {"message": sample})
+        if got != "warn" or guide not in context or key not in names or names[key] not in context:
+            advisory_errors.append(key)
     return dict(hits=len(POSITIVES) - len(misses), positives=len(POSITIVES), missed=misses,
+                padding_hits=padding_hits, style_hits=style_hits, style_labeled=style_labeled,
                 clean=len(CONTROLS) - len(false_alarms), controls=len(CONTROLS), false_alarms=false_alarms,
-                routed=len(EVENTS) - len(routing), events=len(EVENTS), routing_errors=routing)
+                suggestion_hits=len(SUGGESTIONS) - len(missed_suggestions), suggestions=len(SUGGESTIONS),
+                missed_suggestions=missed_suggestions, protected=len(PROTECTED), protected_flags=protected_flags,
+                exit_errors=exit_errors, routed=len(EVENTS) - len(routing), events=len(EVENTS),
+                routing_errors=routing, advisory_errors=advisory_errors,
+                prompt_guidance=guide.startswith(GUIDE), guided_events=guided)
 
 
 def main():
@@ -130,28 +192,37 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         cwd = Path(folder)
         (cwd / "draft.md").write_text(BAD)
-        results = {key: quality(root, cwd) for key, root in profiles.items()}
+        guides = {key: reminder(root, cwd) for key, root in profiles.items()}
+        results = {key: quality(root, cwd, guides[key]) for key, root in profiles.items()}
         if args.runs:
             trace = cwd / "chat.jsonl"
             with trace.open("w") as f:
                 f.write((json.dumps({"type": "user", "message": {"content": "a" * 1024}}) + "\n") * 8192)
                 print(json.dumps({"type": "assistant", "message": {"content": [
                     {"type": "text", "text": "The staging build returned 73 rows."}]}}), file=f)
-            for mode, body in [("remind", json.dumps({"transcript_path": str(trace)})),
-                               ("scan", CONTROLS[0])]:
+            for mode in ("remind", "scan"):
                 timings = {key: [] for key in profiles}
                 for i in range(args.runs):
                     for key in list(profiles)[::1 if i % 2 == 0 else -1]:
                         start = time.perf_counter()
-                        p = run(profiles[key], cwd, mode, body)
+                        if mode == "remind":
+                            if reminder(profiles[key], cwd, trace) != guides[key]:
+                                raise AssertionError("A clean reply changed the reminder")
+                        else:
+                            p = run(profiles[key], cwd, mode, CONTROLS[0])
+                            if p.returncode or p.stdout:
+                                raise AssertionError("The clean scan should be silent")
                         timings[key].append((time.perf_counter() - start) * 1000)
-                        if p.returncode or p.stdout:
-                            raise AssertionError("The timing control should be silent")
                 for key, values in timings.items():
                     results[key][mode + "_median_ms"] = round(statistics.median(values), 2)
         print(json.dumps(results, indent=2))
         row = results["candidate"]
-        if args.check and (row["missed"] or row["false_alarms"] or row["routing_errors"]):
+        errors = ("missed", "false_alarms", "exit_errors", "missed_suggestions",
+                  "protected_flags", "routing_errors", "advisory_errors")
+        # The clean send and Markdown edit get guidance. Other allowed tools stay silent.
+        if args.check and (any(row[k] for k in errors) or not row["style_labeled"]
+                           or row["style_hits"] != 1 or not row["prompt_guidance"]
+                           or row["guided_events"] != [11, 13]):
             raise SystemExit(1)
 
 

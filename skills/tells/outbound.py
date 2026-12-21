@@ -203,7 +203,7 @@ def drafts(tool, data, cwd):
             yield True, text
     else:
         name = tool.lower().replace("-", "_").replace(".", "_")
-        if not SERVICE.search(name):
+        if not SERVICE.search(name) or not isinstance(data, dict):
             return
         publish = bool(PUBLISH.search(name))
         if not publish and not DOCUMENT.search(name):
@@ -220,37 +220,41 @@ def pretool(payload):
     try:
         patterns = None
         names = {}
-        deny = unchecked = False
+        deny = unchecked = authored = False
         remaining = LIMIT
         for publish, text in drafts(payload["tool_name"], payload["tool_input"], payload.get("cwd")):
-            if text is None:
-                unchecked = True
+            if text == "":
                 continue
-            if not text:
-                continue
-            remaining -= len(text)
-            if remaining < 0:
-                unchecked = True
-                break
             if patterns is None:
                 spec = importlib.util.spec_from_file_location("tells", os.path.join(os.path.dirname(__file__), "tells.py"))
                 scanner = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(scanner)
                 patterns = scanner.load_patterns()
-            for pattern, _, _ in scanner.find(text, patterns):
+            if text is None:
+                unchecked = True
+                continue
+            remaining -= len(text)
+            if remaining < 0:
+                unchecked = True
+                break
+            body = scanner.strip_quoted(text)
+            if not body.strip():
+                continue
+            authored = True
+            for pattern, _, _ in scanner.find_prose(body, patterns):
                 names[pattern["name"]] = True
                 deny |= publish and not pattern.get("advisory", False)
-        if not names and not unchecked:
+        if not authored and not unchecked:
             return None
         output = {"hookEventName": "PreToolUse"}
-        notes = []
+        notes = [scanner.EDITOR]
         if names:
-            notes.append("Review " + ", ".join(names) + ". Keep the facts and state the point plainly.")
+            notes.append("Review " + ", ".join(names) + ".")
         if unchecked:
             notes.append("Some text could not be checked. Review the draft before sending.")
-        note = "tells: " + " ".join(notes)
+        note = " ".join(notes)
         if deny and os.environ.get("TELLS_OUTBOUND") != "warn":
-            output.update(permissionDecision="deny", permissionDecisionReason=note)
+            output.update(permissionDecision="deny", permissionDecisionReason=note + " Revise before sending.")
         else:
             output["additionalContext"] = note
         return {"hookSpecificOutput": output}

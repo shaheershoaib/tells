@@ -42,17 +42,21 @@ In my August to October 2026 history, the rate for Opus 5.5 was about one reply 
 python3 skills/tells/tells.py report --days 60
 ```
 
-This reads the final reply of each turn under `~/.claude/projects`. It groups results by week, model and phrase. Retention limits the history available. A match reflects a style preference and says nothing conclusive about authorship.
+This reads the final reply of each turn under `~/.claude/projects`. It groups results by week, model and phrase. Since 0.3.0, the style column counts replies with prose dashes separately. A reply can count in both columns. Retention limits the history available. A match reflects a style preference and says nothing conclusive about authorship.
 
 ## What runs automatically
 
 | Event | Default behavior |
 | --- | --- |
-| Session start | Gives the agent a compact writing guide. |
-| New prompt | Names the previous reply's matches, if any. Reads the transcript from the end. |
+| Start, resume or compaction | Gives the writer a short editing guide. |
+| Every prompt, including the first | Asks for a silent edit before answering or sending. Reads the transcript from the end to name previous matches when available. |
 | Chat reply | Leaves the reply alone. Set `TELLS_BLOCK=1` for one rewrite request on clear matches. The first reply can still be visible. |
 | Document edits | Advises on new prose in Markdown, MDX, text, reStructuredText and AsciiDoc, plus recognized document and page updates. |
 | Supported outgoing drafts | Requests a rewrite before the tool runs for stock praise, teasers, draft introductions, empty reassurance, filler, self-commentary and prose dashes. Other findings only prompt review. |
+
+The writer looks for specific words to cut and checks facts, scope, uncertainty, technical language, tone and commitments before making an edit. The same instruction accompanies recognized drafts, including clean ones. Clean prose gets no warning. The model can miss a problem or change the meaning. The hook makes no extra model call and cannot edit an outgoing tool argument. Only a denial stops a pending send.
+
+Four suggestions consider where phrases appear and which words occur together. They flag emphatic opening praise, announcements before an answer, clusters of business jargon and vague offers at the end of a reply. They never trigger a denial or a chat rewrite. The scanner now uses more context for concrete offers and terms such as `seamless loop`.
 
 The preflight checks recognized Slack messages, email bodies and drafts, GitHub PRs and issue comments, and tracker comments through matching tool names and fields. It also parses literal `gh pr` and `gh issue` commands for create, edit, comment and review. It never runs those commands. A `--body-file` must be a local regular file under the command's working directory, without symlinks. Files are limited to 128 KiB and a tool call to 131,072 characters.
 
@@ -80,7 +84,7 @@ Start a fresh session after installation. The plugin registers [these hooks](hoo
 }
 ```
 
-Codex reminders need a local transcript with final-answer records or an adapter that supplies the previous reply. The historical report uses Claude Code transcripts.
+This example uses the startup event and refreshes the instruction with every prompt. A host adapter can also reapply the guide when it restores a compacted session. The editing instruction works without a transcript. Naming previous matches in Codex requires a local transcript with final-answer records or an adapter that supplies the previous reply. The historical report uses Claude Code transcripts.
 
 **Other agents** can install the [writing skill](skills/tells/SKILL.md) with `npx skills add shaheershoaib/tells`. For scripts or CI, pipe a draft to the scanner.
 
@@ -88,7 +92,9 @@ Codex reminders need a local transcript with final-answer records or an adapter 
 python3 skills/tells/tells.py scan < docs/release-notes.md
 ```
 
-The CLI prints matches with excerpts and exits 1 on any finding, including `[review]` suggestions. It skips common quotations, Markdown blockquotes, fenced code, inline code and numeric ranges.
+The CLI prints excerpts. It skips common quotations, Markdown blockquotes, fenced code, inline code and numeric ranges. The four new suggestions appear as `[review]` and leave the exit status at 0 when they occur alone. Existing matches still exit 1, including older `[review]` findings and `[style]` punctuation. The most restrictive match determines the status.
+
+The new suggestion IDs are `praise`, `announcement`, `corporate` and `closing`. Turning off the parent ID (`grading`, `framing`, `promotion` or `offer`, respectively) also disables its expansion. These checks skip sentences over 215 characters and prose over 131,072 characters.
 
 ## Settings
 
@@ -103,10 +109,14 @@ The CLI prints matches with excerpts and exits 1 on any finding, including `[rev
 ```bash
 python3 -m unittest discover -s tests
 python3 tests/benchmark.py --check
-python3 tests/benchmark.py --baseline ../tells-0.1.0 --runs 15
+python3 tests/benchmark.py --baseline ../tells-0.2.0 --runs 25 --check
 ```
 
-Use a trusted checkout of the previous version as the baseline. Both versions see the same 20 flagged samples, 21 clean controls and 15 simulated tool actions. Timing runs alternate the order of the two versions and include Python startup. The reminder workload ends an 8 MiB synthetic conversation with a clean reply. The benchmark never sends messages or reads your history.
+Use a trusted checkout of the previous version as the baseline. Both versions matched the original 20 flagged samples, left all 21 clean controls alone and handled 15 simulated actions as expected. On the added fixtures, 0.3.0 flagged four of four suggestions and left the technical term and concrete offer alone. Version 0.2.0 missed all four and flagged both controls. These are regression tests. They measure hook behavior and scanner decisions. Evaluating a rewrite also requires a reader.
+
+Timing runs alternate the order of the two versions and include Python startup. The reminder workload ends an 8 MiB synthetic conversation with a clean reply. The benchmark never sends messages or reads your history.
+
+For a blind comparison, save the same drafts with each version's edits. Randomize which edit appears first. Ask a reader to pick a version or record a tie and flag any lost fact, owner, deadline, qualification or useful offer. Keep fresh examples out of rule development until scoring is complete.
 
 CI runs the tests, checks the candidate decisions and scans this README and the skill. Timings are informational.
 
