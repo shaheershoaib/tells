@@ -56,27 +56,27 @@ PRAISE = words(r"(?:absolutely|precisely|exactly|totally|completely|entirely|qui
                r"correct|spot[- ]on)|spot[- ]on|nailed (?:it|this)|hit the nail|(?:insightful|astute|brilliant|"
                r"perceptive|thoughtful|excellent|sharp|fantastic|smart|great|wonderful|important|"
                r"perfect) (?:[a-z-]+ ){0,1}(?:point|question|observation|insight|catch|instinct|feedback)")
-QUESTION = words(r"question|point|observation|insight|issue|instinct|catch|feedback|ask|asking|spot[- ]on|right|"
-                 r"correct|nailed it")
+FEEDBACK = words(r"question|point|observation|insight|instinct|catch|feedback|asking|spot[- ]on|"
+                 r"nailed (?:it|this)|(?:right|correct)(?=[.!?,]|$| (?:way|to|about)\b)")
 FLOURISH = words(r"absolutely|totally|exactly|precisely|completely|couldn't agree|spot[- ]on|nailed it|brilliant|"
                  r"insightful|fantastic|thoughtful|astute|perceptive|hit the nail")
-EXPLAIN = words(r"your|you|question|answer|this|it|that|what|how|why|about|step by step|detail")
+EXPLAIN = words(r"question|answer|what|how|why|step by step|in detail|walk you through (?:this|it|that)")
 SUBSTANTIVE = words(r"because|thanks|thank|for catching|which|due to|about the|on the|was|were|not")
 ABSTRACTION = words(r"synerg(?:ies|y)|alignment|efficiencies|value|innovation|outcomes?|impact|learnings|excellence|"
                     r"growth|engagement|agility|momentum|capabilities|potential|productivity|transformation|"
                     r"ecosystem|paradigm|stakeholders?|value creation|deliverables|insights|collaboration|"
                     r"initiatives?|opportunities|efficiency|scalability|success")
-MODIFIER = words(r"holistic|strategic|strategically|cross-functional|actionable|robust|dynamic|impactful|"
+MODIFIER = words(r"holistic|strategic|strategically|cross-functional|actionable|impactful|"
                  r"meaningful|effortless|next[- ]generation|next[- ]level|frictionless|end-to-end|scalable|"
                  r"customer-centric|innovative|future[- ]proof|data-driven|forward[- ]thinking|value[- ]added|"
                  r"high[- ]impact|proactive(?:ly)?|tangible|sustainable|results[- ]driven|transformational")
 OPT_IN = words(r"if (?:that|this|it|you|you'd|you'll|needed|useful|helpful|desired|interested)|(?:would|"
                r"could) (?:be )?(?:helpful|useful|help)|say the word|let me know|if so|no (?:pressure|"
                r"obligation)")
-MORE = words(r"another|more|extra|alternative|additional|further|also|else|expand|shorter|longer|variants?|"
-             r"versions?|phrasings?|elaborate|rewrite|tailor|walk you through|go deeper|break (?:it|"
-             r"this) down|put together|turn (?:this|it|that) into|checklist|template|examples?|explanation|"
-             r"summar[yi](?:ze|se)?")
+ELABORATION = words(r"(?:want|need|would you like|write|suggest|prepare|provide|take|make|try|give you) "
+                    r"(?:another|alternative|shorter|longer|additional) (?:pass|draft|version|phrasing|example)s?|"
+                    r"a step further|unpack|elaborate|rewrite|rephrase|tailor|walk you through|go deeper|"
+                    r"break (?:it|this) down|turn (?:this|it|that) into|phrasings?|reformat|summari[sz]e")
 COMMITMENT = words(r"(?:by|before|after|on|until|at) (?:\d{1,2}(?:[ap]m)?|noon|midnight|the meeting|the deadline|your|our|[a-z]+day)|"
                    r"tomorrow|tonight|today|next week|booking|approve|permission|authorization|deadline|invoice|"
                    r"purchase|refund|fee|payment|meeting|appointment|delivery|pick[- ]?up|until|because|instead of|"
@@ -89,14 +89,14 @@ def suggestion(pattern, sentence):
         return False
     kind = pattern["id"]
     if kind == "praise":
-        return (len(sentence.split()) <= 18 and PRAISE(sentence) and QUESTION(sentence)
+        return (len(sentence.split()) <= 18 and PRAISE(sentence) and FEEDBACK(sentence)
                 and FLOURISH(sentence) and not SUBSTANTIVE(sentence))
     if COMMITMENT(sentence):
         return False
     if kind == "announcement":
         return EXPLAIN(sentence)
     if kind == "closing":
-        return MORE(sentence) and (OPT_IN(sentence) or sentence.endswith("?"))
+        return ELABORATION(sentence) and (OPT_IN(sentence) or sentence.endswith("?"))
     if kind == "corporate":
         return (not sentence.endswith("?") and len(sentence.split()) >= 6
                 and ABSTRACTION(sentence) and MODIFIER(sentence))

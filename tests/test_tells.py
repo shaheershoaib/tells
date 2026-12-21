@@ -63,6 +63,22 @@ class Scan(unittest.TestCase):
         self.assertEqual((code, err), (1, ""))
         self.assertIn("[style] em/en dash", out)
 
+    def test_concrete_language_is_not_an_editorial_offer_or_preamble(self):
+        for text in ("The script stopped. Should I also delete the backup?",
+                     "Found a duplicate. Should I delete the extra row?",
+                     "I saved the PDF. Want me to delete another draft?",
+                     "The old plan is still active. Should I delete another draft?",
+                     "The build passed. Should I publish the new version?",
+                     "I packed the van. Want another chair?",
+                     "We'll address this in the next release. The patch is in review.",
+                     "They built that bridge at exactly the right angle. It fits.",
+                     "That bridge is exactly the right angle. It fits.",
+                     "I'll provide your access code shortly. Watch your inbox.",
+                     "You measured exactly the right distance. The boards fit.",
+                     "Enable dynamic alignment in the editor settings."):
+            with self.subTest(text=text):
+                self.assertEqual(run("scan", text), (0, "", ""))
+
     def test_context_boundaries(self):
         for text in ("A seamless loop requires matching audio frames.",
                      "The seamless steel pipe has a 4 mm wall.",
