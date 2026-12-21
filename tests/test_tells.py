@@ -27,6 +27,85 @@ def reply(text, ts="2026-10-05T10:01:00Z", model="model-a"):
 
 
 class Scan(unittest.TestCase):
+    def test_code_and_quotes_do_not_hide_later_prose(self):
+        for prefix in ("```a code span```\n", "\u201cquoted text\u201d\n"):
+            code, out, _ = run("scan", prefix + "Great question!")
+            self.assertEqual(code, 1)
+            self.assertIn("praising the question (x1)", out)
+
+    def test_protected_prose(self):
+        for text in (
+            "The load-bearing wall supports the second floor.",
+            "The wall is load-bearing. The beam is load bearing.",
+            "Use UTC, not local time. The window is 09:00\u201311:00 or 2 \u2013 4 pm.",
+            "That was a great catch by the goalkeeper.",
+            "Great catch by the goalkeeper!",
+            "Good catch on the missing decimal. I corrected the total.",
+            "Nice work, @ann. Your script found both duplicate rows.",
+            "Good catch, Jo! The label now reads USD.",
+            "The timeout will prevent double submissions.",
+            "A great question starts with what you already know.",
+            "Run the REST Assured tests.", "Run REST Assured. Rerun CI.",
+            "The memory budget is 4 GB\u20138 GB. Latency was 10 ms\u201320 ms.",
+            "The range is $5\u2013$20, 1%\u20132% or -5\u2013-1.",
+            "Here is the version: 1.2.3.", 'Here is the response: {"value": 1}',
+            "We work 9am\u20135pm.", "She wrote 'I'm happy to help.'",
+            "\u2018I\u2019m happy to help.\u2019",
+            "The sediment layer is 5 cm deep. The pivot is the fulcrum of the lever.",
+            "This isn't a string. It's an integer.",
+            "We need red, blue, and green. The summary lists the three dates.",
+            "- Red.\n- Blue.\n- Green.",
+            "Run tests. Check logs. Deploy.",
+            "At the end of the day shift, leave the key with reception.",
+            "The heartbeat of the worker is monitored hourly.",
+            "Would you like me to delete the old backup?",
+            'She wrote "' + "detail " * 80 + 'Great catch. Great question!"',
+            "\u201c" + "word " * 60 + "Great question!\u201d",
+            "Use '' or 'Great catch.' as the sample.",
+            "~~~text\nGreat question!\n~~~\n> Great catch!",
+            "Source: ``a ` Great question!``",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(run("scan", text), (0, "", ""))
+
+    def test_contextual_findings_only_prompt_review(self):
+        for text in (
+            "This should be all set now.", "Everything has been fully resolved.",
+            "This should be resolved now.", "All fixed.",
+            "It\u2019s not about speed. It\u2019s about trust.",
+            "Not a product. A movement.",
+            "The real issue is trust, not speed.", "Clarity, not complexity.",
+            "Fast. Simple. Powerful.", "No fluff. No noise. Just results.",
+            "A seamless, game-changing experience.",
+            "If you want, I can also turn this into a checklist.",
+            "Let me know if you'd like a shorter draft.",
+            "I can also make this shorter if you'd like.",
+            "The real surprise? Two of the checks failed.",
+            "I went above and beyond to review the request.",
+            "This guarantees you will never see a retry.",
+            "A testament to your unwavering commitment.",
+            "The culprit? A refresh token.",
+            "I'd be happy to walk you through it.",
+            "This is the heartbeat of our brand journey.",
+            "Without a doubt, this will save hours.", "Why does this matter?",
+            "We're not just deploying a service. We're redefining success.",
+            "Work smarter. Ship faster. Do more.",
+            "One workspace. One plan. One future.", "I can guarantee you won't have any trouble.",
+            "The retry will definitely resolve the error.", "I just wanted to take a moment to thank you.",
+            "This endpoint listens on port 80. Does that make sense?",
+            "Say goodbye to lost invoices and hello to faster billing.",
+            "The decision is the fulcrum of the project.",
+            "Would you like me to proceed?", "Would you like me to elaborate?", "Let me know if you need anything else.",
+            "Here\u2019s why this matters.", "In summary, it all comes down to trust.",
+            "The report now lists all invoices. The report now lists all invoices.",
+        ):
+            with self.subTest(text=text):
+                code, out, _ = run("scan", text)
+                self.assertEqual(code, 1)
+                self.assertIn("[review]", out)
+                self.assertEqual(run("check", json.dumps({"last_assistant_message": text}),
+                                     TELLS_BLOCK="1"), (0, "", ""))
+
     def test_catalogue_entries_are_caught(self):
         for bad in ("Half right, and the half that's wrong is the interesting half.",
                     "Here\u2019s where it gets interesting.",
@@ -56,6 +135,16 @@ class Scan(unittest.TestCase):
 
 
 class Rule(unittest.TestCase):
+    def test_only_advisories_enabled(self):
+        disabled = "dash,teaser,grading,rigor,filler,draft,reassurance"
+        msg = json.loads(run("rule", "{}", TELLS_OFF=disabled)[1])["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("avoid .", msg)
+        self.assertIn("Review", msg)
+
+    def test_guidance_is_compact(self):
+        msg = json.loads(run("rule", "{}")[1])["hookSpecificOutput"]["additionalContext"]
+        self.assertLess(len(msg), 640)
+
     def test_session_start_gets_the_rule_without_disabled_ids(self):
         out = json.loads(run("rule", "{}", TELLS_OFF="intensifier")[1])["hookSpecificOutput"]
         self.assertEqual(out["hookEventName"], "SessionStart")
@@ -64,6 +153,49 @@ class Rule(unittest.TestCase):
 
 
 class Remind(unittest.TestCase):
+    def test_short_reply_does_not_load_the_whole_transcript(self):
+        import runpy
+        import tracemalloc
+
+        last_reply = runpy.run_path(TELLS)["last_reply"]
+        with tempfile.NamedTemporaryFile("wb") as f:
+            f.write((json.dumps(prompt("x" * 4096)) + "\n").encode() * 1024)
+            f.write(json.dumps(reply("Great catch!")).encode())
+            f.flush()
+            tracemalloc.start()
+            try:
+                self.assertEqual(last_reply(f.name), "Great catch!")
+                self.assertLess(tracemalloc.get_traced_memory()[1], 1024 * 1024)
+            finally:
+                tracemalloc.stop()
+
+    def test_reply_spans_chunks_and_skips_trailing_non_replies(self):
+        path = transcript(reply("Old."), reply("Great catch! " + "\u00f1" * 70000),
+                          dict(reply("Sidechain."), isSidechain=True),
+                          {"type": "assistant", "message": {"content": [{"type": "tool_use"}]}})
+        self.addCleanup(os.unlink, path)
+        with open(path, "ab") as f:
+            f.write(b"null\n{partial")
+        _, out, _ = run("remind", json.dumps({"transcript_path": path}))
+        self.assertIn("praising the question x1", out)
+        self.assertNotIn("Great catch!", out)
+
+    def test_native_codex_final_answer_only(self):
+        def event(phase, msg):
+            return {"type": "event_msg", "payload": {"type": "agent_message", "phase": phase, "message": msg}}
+        for final, expected in (("Great catch!", True), ("A retry succeeded.", False)):
+            path = transcript(event("final_answer", final), event("commentary", "Great question!"))
+            self.addCleanup(os.unlink, path)
+            code, out, _ = run("remind", json.dumps({"transcript_path": path}))
+            self.assertEqual((code, bool(out)), (0, expected))
+
+    def test_native_codex_response_item(self):
+        path = transcript({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                           "phase": "final_answer", "content": [{"type": "output_text", "text": "Great catch!"}]}})
+        self.addCleanup(os.unlink, path)
+        _, out, _ = run("remind", json.dumps({"transcript_path": path}))
+        self.assertIn("praising the question", out)
+
     def test_names_the_last_replys_tells(self):
         path = transcript(prompt("hi"), reply("Great question \u2014 this is load-bearing."))
         code, out, _ = run("remind", json.dumps({"transcript_path": path}))
@@ -81,6 +213,22 @@ class Remind(unittest.TestCase):
 
 
 class Check(unittest.TestCase):
+    def test_only_confident_findings_are_returned_without_draft_text(self):
+        for start in ("**Great** catch.", "You nailed it!", "Great question!", "Great job!",
+                      "I hope this email finds you well.", "We\u2019re working hard to resolve this.",
+                      "Here's a polished, professional version you can send to your team:",
+                      "I've meticulously checked every item.",
+                      "Here's the Slack message:", "What we found might surprise you.",
+                      "That's a really insightful question.", "Here's where things get interesting.",
+                      "Here\u2019s a polished version you can send:",
+                      "Rest assured, our team is actively working on it."):
+            with self.subTest(start=start):
+                msg = start + " Sent to customer-Z. Everything has been fully resolved."
+                code, _, err = run("check", json.dumps({"last_assistant_message": msg}), TELLS_BLOCK="1")
+                self.assertEqual(code, 2)
+                self.assertNotIn("customer-Z", err)
+                self.assertNotIn("certainty", err)
+
     def test_off_unless_tells_block_is_set(self):
         self.assertEqual(run("check", json.dumps({"last_assistant_message": "a \u2014 b"}))[0], 0)
 
